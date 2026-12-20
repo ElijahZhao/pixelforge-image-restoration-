@@ -17,7 +17,9 @@ from __future__ import annotations
 
 import base64
 import io
+import json
 import os
+import threading
 import time
 
 from fastapi import FastAPI, File, Form, Request, UploadFile
@@ -37,7 +39,28 @@ from .model_loader import (
     LOWLIGHT_MIN_GAIN,
 )
 
-app = FastAPI(title="CV Restoration API", version="1.1.0")
+# ---------------------------------------------------------------------------
+# Interactive docs.
+#
+# `/docs` and `/openapi.json` publish the full route and schema inventory.
+# That is a convenience for local development and an information leak on a
+# public deployment: it tells a visitor exactly which endpoints exist, what
+# they accept and which error shapes they return, which is reconnaissance
+# this service otherwise gives away for free. `docs/API.md` is the hand-
+# written reference and does not depend on either endpoint.
+#
+# Off by default; set ENABLE_API_DOCS=1 to bring them back.
+# ---------------------------------------------------------------------------
+_ENABLE_DOCS = os.getenv("ENABLE_API_DOCS", "0").strip().lower() in ("1", "true", "yes")
+
+app = FastAPI(
+    title="CV Restoration API",
+    version="1.1.0",
+    docs_url="/docs" if _ENABLE_DOCS else None,
+    redoc_url="/redoc" if _ENABLE_DOCS else None,
+    openapi_url="/openapi.json" if _ENABLE_DOCS else None,
+)
+
 
 # ---------------------------------------------------------------------------
 # Resource limits. Without these, a single large
@@ -45,7 +68,174 @@ app = FastAPI(title="CV Restoration API", version="1.1.0")
 # and OOM the host. All limits are overridable via env vars.
 # ---------------------------------------------------------------------------
 MAX_UPLOAD_BYTES = int(os.getenv("MAX_UPLOAD_BYTES", str(10 * 1024 * 1024)))   # 10 MB
-MAX_INPUT_PIXELS = int(os.getenv("MAX_INPUT_PIXELS", str(4_000_000)))          # ~4 MP
+
+# ---------------------------------------------------------------------------
+# Pixel cap: 1.2 MP, not 4 MP.
+#
+# A byte cap alone does not bound memory, and neither does a pixel cap set
+# from the INPUT size, because the peak is driven by the ACTIVATIONS, which
+# for SR are allocated at the OUTPUT resolution. Measured on this service
+# (CPU, torch 2.x, one request at a time):
+#
+#   2000x2000 (4 MP) SR x4 -> process RSS +2242 MB, 8.3 s
+#   2000x2000 (4 MP) SR x2 -> process RSS +2289 MB, 14.9 s
+#   2000x2000 (4 MP) lowlight -> process RSS +1585 MB, 3.4 s
+#
+# The upload that produced all three was a 16.8 KB PNG, so the amplification
+# is ~130000x. SRResNet's upsample conv emits 64*scale^2 channels at the
+# low-res resolution and PixelShuffle then materialises 64 channels at
+# lr*scale; at 4 MP that is ~1 GB per tensor. The peak is essentially the
+# same for x2 and x4 (both ~2.2 GB) because the extra channels of the x4
+# upsample conv are paid for by its smaller spatial grid.
+#
+# So the cap is set from the measured cost per pixel rather than from what a
+# "reasonable photo" is: SR peaks at ~512 bytes per input pixel and the
+# low-light U-Net at ~400, so 4 MP buys ~2 GB per request. 1.2 MP keeps a
+# single request near 600 MB, which is what the public Streamlit demo has
+# used all along (`deploy/streamlit/streamlit_app.py`, MAX_INPUT_PIXELS =
+# 1_200_000). The two surfaces were inconsistent; this aligns them, and the
+# Streamlit figure is the one that has been running in production.
+# ---------------------------------------------------------------------------
+MAX_INPUT_PIXELS = int(os.getenv("MAX_INPUT_PIXELS", str(1_200_000)))         # ~1.2 MP
+
+# ---------------------------------------------------------------------------
+# Concurrency cap.
+#
+# The pixel cap bounds ONE request. `run_in_threadpool` hands inference to
+# anyio's default worker pool (40 threads), so N simultaneous large uploads
+# allocate N times the per-request peak: measured, two concurrent 4 MP SR x4
+# requests reached +4272 MB, i.e. exactly 2x the single-request figure. The
+# rate limiter does not help -- its bucket holds 30 tokens, which is enough
+# to launch 30 concurrent inferences from one IP.
+#
+# A semaphore around the inference call bounds the sum instead of each term.
+# Queued requests wait rather than being refused, so a burst is serialised
+# instead of being turned into an OOM; the wait is bounded by
+# INFERENCE_QUEUE_TIMEOUT so a stuck queue sheds load with 503 instead of
+# holding connections open indefinitely.
+# ---------------------------------------------------------------------------
+MAX_CONCURRENT_INFERENCE = int(os.getenv("MAX_CONCURRENT_INFERENCE", "1"))
+INFERENCE_QUEUE_TIMEOUT = float(os.getenv("INFERENCE_QUEUE_TIMEOUT", "30"))
+
+# A threading semaphore, not an asyncio one. The inference runs in a worker
+# thread (run_in_threadpool), so blocking here blocks only that thread and
+# never the event loop. An asyncio.Semaphore would be wrong twice over: it
+# binds to the event loop that first awaits it, and TestClient runs each
+# request on a fresh loop, so a module-level instance would raise "bound to a
+# different event loop" on the second request.
+#
+# The default is 1 because torch already uses every core for one inference, so
+# two concurrent ones do not share the work -- they contend for it. Measured
+# with four 1.2 MP SR x4 requests (2.4 s each when alone):
+#
+#   limit=1 -> all four 200, 7.5 s total, peak RSS +931 MB
+#   limit=2 -> all four 200, 9.1 s total, peak RSS +1560 MB
+#
+# Serialising is both faster and cheaper here. Raise it only on a host where
+# the inference is not already saturating the CPU.
+_INFERENCE_SEM = threading.BoundedSemaphore(MAX_CONCURRENT_INFERENCE)
+
+
+# ---------------------------------------------------------------------------
+# Streaming body-size limit.
+#
+# The byte check in the `predict` handler could never be an early exit:
+# `image: UploadFile = File(...)` makes FastAPI parse the multipart body
+# BEFORE the handler runs, so by the time any handler-level check executes the
+# upload has already been received and spooled to a temporary file.
+# Measured on this service: a 40 MB chunked upload (no Content-Length) was
+# written to /tmp in full -- the process's open file descriptors showed a
+# 41.9 MB deleted temp file -- and only then rejected with 413. The handler's
+# Content-Length check is equally late, for the same reason.
+#
+# So the limit has to live at the ASGI layer, where the body is still a
+# stream. This wraps `receive`, counts what actually arrives, and aborts the
+# request as soon as the cap is passed, without waiting for the rest.
+# ---------------------------------------------------------------------------
+class _BodyTooLarge(Exception):
+    """Raised from the wrapped `receive` once the cap is exceeded."""
+
+
+class _BodySizeLimitMiddleware:
+    """Abort a request whose body exceeds ``MAX_UPLOAD_BYTES`` while streaming.
+
+    Reads ``serve.app.MAX_UPLOAD_BYTES`` per request rather than capturing it
+    at construction, so the existing tests that monkeypatch the module
+    attribute keep working and the limit stays a single source of truth.
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope.get("method") not in ("POST", "PUT", "PATCH"):
+            await self.app(scope, receive, send)
+            return
+
+        limit = MAX_UPLOAD_BYTES
+
+        # Content-Length is advisory (a chunked request omits it) but when it
+        # is present and already over the cap there is nothing to wait for.
+        for name, value in scope.get("headers", ()):
+            if name == b"content-length":
+                try:
+                    if int(value) > limit:
+                        await self._reject(send, limit)
+                        return
+                except ValueError:
+                    pass  # malformed: fall through to the streaming count
+                break
+
+        received = 0
+        rejected = False
+
+        async def limited_receive():
+            nonlocal received, rejected
+            message = await receive()
+            if message["type"] == "http.request":
+                received += len(message.get("body", b""))
+                if received > limit and not rejected:
+                    # Answer now rather than raising: the exception would be
+                    # swallowed by Starlette's multipart parser, which turns
+                    # any failure during form parsing into a generic 400
+                    # ("There was an error parsing the body") -- measured.
+                    # Sending the 413 here is what makes the client see the
+                    # real reason, and `rejected` stops the app from sending a
+                    # second response on top of it.
+                    rejected = True
+                    await self._reject(send, limit)
+                    raise _BodyTooLarge
+            return message
+
+        async def tracked_send(message):
+            # Once the 413 has gone out, drop anything the app tries to send.
+            # Starlette catches _BodyTooLarge, reports it as a body-parsing
+            # error and emits its own 400; letting that through would corrupt
+            # the response already on the wire.
+            if rejected:
+                return
+            await send(message)
+
+        try:
+            await self.app(scope, limited_receive, tracked_send)
+        except _BodyTooLarge:
+            pass  # the 413 has already been sent
+
+    @staticmethod
+    async def _reject(send, limit: int):
+        body = json.dumps({"error": f"upload too large (>{limit} bytes)"}).encode()
+        await send({
+            "type": "http.response.start",
+            "status": 413,
+            "headers": [
+                (b"content-type", b"application/json"),
+                (b"content-length", str(len(body)).encode()),
+            ],
+        })
+        await send({"type": "http.response.body", "body": body})
+
+
+app.add_middleware(_BodySizeLimitMiddleware)
 
 # Align PIL's own decompression-bomb ceiling with our pixel cap, so an image
 # whose header understates its real dimensions still trips PIL's guard rather
@@ -53,19 +243,85 @@ MAX_INPUT_PIXELS = int(os.getenv("MAX_INPUT_PIXELS", str(4_000_000)))          #
 # raises at 2x it.
 Image.MAX_IMAGE_PIXELS = MAX_INPUT_PIXELS
 
-# Production: set ALLOWED_ORIGINS=https://your-domain.com,https://admin.your-domain.com
-# Multiple origins can be comma-separated. Defaults to wildcard for local dev.
-_ALLOWED_ORIGINS = os.getenv("ALLOWED_ORIGINS", "*")
+# ---------------------------------------------------------------------------
+# CORS.
+#
+# The service has no authentication and no user data, so an open CORS policy
+# is not a data leak -- but it does let any page on the internet drive
+# inference with the visitor's connection, i.e. use this host as free CPU.
+# A wildcard default makes that the out-of-the-box behaviour, and the one
+# deployment step most likely to be forgotten.
+#
+# So the default is now: no cross-origin access at all. The Next.js frontend
+# does not need it -- with NEXT_PUBLIC_API_URL unset it calls the same-origin
+# `/api/*` path and next.config.mjs proxies it (see web/lib/api.ts). Set
+# ALLOWED_ORIGINS to the frontend's origin when the browser must call this
+# service directly. `*` still works if explicitly configured.
+# ---------------------------------------------------------------------------
+_ALLOWED_ORIGINS = os.getenv("ALLOWED_ORIGINS", "")
 ALLOWED_ORIGINS = [o.strip() for o in _ALLOWED_ORIGINS.split(",") if o.strip()]
-if not ALLOWED_ORIGINS:
-    ALLOWED_ORIGINS = ["*"]
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=ALLOWED_ORIGINS,
-    allow_methods=["GET", "POST"],
-    allow_headers=["*"],
-)
+if ALLOWED_ORIGINS:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=ALLOWED_ORIGINS,
+        allow_methods=["GET", "POST"],
+        # Only what the frontend actually sends. A wildcard here would let a
+        # cross-origin caller attach arbitrary headers, which is more surface
+        # than a form upload needs.
+        allow_headers=["Content-Type", "Accept"],
+    )
+
+# ---------------------------------------------------------------------------
+# Security response headers.
+#
+# The API returns JSON and base64 PNGs, never HTML it generates, so the main
+# risk these address is a browser being told to treat a response as
+# something it is not: nosniff stops MIME confusion on an upload echoed back,
+# and DENY stops the JSON endpoints being framed.
+#
+# This is a raw ASGI middleware rather than `@app.middleware("http")`, which
+# installs Starlette's BaseHTTPMiddleware. That matters for ordering:
+# `add_middleware` prepends, so whichever middleware is registered LAST ends
+# up outermost. BaseHTTPMiddleware buffers the whole request body before
+# calling the inner app, so if it sat outside `_BodySizeLimitMiddleware` the
+# body would be received in full before the streaming limit ever saw it --
+# measured: the request came back 400 with an unparsed body instead of the
+# 413 the limit produces. Registering both as raw ASGI middleware, in this
+# order, keeps the size limit on the outside.
+# ---------------------------------------------------------------------------
+_SECURITY_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
+    "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'",
+}
+
+
+class _SecurityHeadersMiddleware:
+    """Add the security headers to every response, without touching the body."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_with_headers(message):
+            if message["type"] == "http.response.start":
+                headers = message.setdefault("headers", [])
+                present = {name.lower() for name, _ in headers}
+                for key, value in _SECURITY_HEADERS.items():
+                    if key.lower().encode() not in present:
+                        headers.append((key.lower().encode(), value.encode()))
+            await send(message)
+
+        await self.app(scope, receive, send_with_headers)
+
+
+app.add_middleware(_SecurityHeadersMiddleware)
 
 
 # ---------------------------------------------------------------------------
@@ -185,32 +441,52 @@ async def predict(
             headers={"Retry-After": "2"},
         )
 
-    # Reject an oversized body BEFORE reading it. `await image.read()` buffers
-    # the whole upload, so the byte check in `_predict_sync` only stopped the
-    # decode -- the download had already happened. Content-Length is advisory
-    # (a chunked request may omit it), so the real byte count is still checked
-    # afterwards; this is the cheap early exit for the common case.
-    declared = request.headers.get("content-length")
-    if declared is not None:
-        try:
-            if int(declared) > MAX_UPLOAD_BYTES:
-                return JSONResponse(
-                    status_code=413,
-                    content={"error": f"upload too large (>{MAX_UPLOAD_BYTES} bytes)"},
-                )
-        except ValueError:
-            pass  # malformed header: fall through to the post-read check
+    # No byte-size check here on purpose. By the time this handler runs,
+    # FastAPI has already parsed the multipart body into a spooled temp file
+    # (`image: UploadFile = File(...)`), so a Content-Length check at this
+    # point rejects nothing early -- measured: a 40 MB chunked upload was
+    # fully written to /tmp before the handler's check produced its 413. The
+    # real limit is `_BodySizeLimitMiddleware`, which counts the body while it
+    # streams. `_predict_sync` keeps a post-read check as the backstop for any
+    # path that reaches it without going through the middleware.
+    raw = await image.read()
 
-    # This handler is `async` only so it can `await image.read()`.
-    # The inference below is CPU-bound and can take seconds; running it directly
-    # in the event loop would stall every other request (including /api/health).
-    # We therefore hand the heavy work to a worker thread via run_in_threadpool.
-    return await run_in_threadpool(
-        _predict_sync,
-        await image.read(),
-        task,
-        scale,
-    )
+    # The inference is CPU-bound and can take seconds; running it directly in
+    # the event loop would stall every other request (including /api/health).
+    # Hand the whole thing -- semaphore included -- to a worker thread.
+    #
+    # The semaphore MUST be acquired inside that thread. Acquiring it here,
+    # in the coroutine, blocks the event loop for the whole wait: a waiting
+    # request stops every other request from being served, including the one
+    # holding the semaphore, which cannot release it because its own
+    # completion needs the loop. Measured with the wait in the coroutine and
+    # MAX_CONCURRENT_INFERENCE=1: four 1.2 MP requests took 90 s and three of
+    # them were shed as 503, while a single request alone takes 2.4 s. With
+    # the wait moved into the thread, the same four requests serialise and
+    # each still takes ~2.4 s.
+    return await run_in_threadpool(_predict_guarded, raw, task, scale)
+
+
+def _predict_guarded(raw: bytes, task: str, scale: int):
+    """Take the inference slot, then run ``_predict_sync``; runs in a thread.
+
+    Bounding concurrency bounds the SUM of the per-request memory peaks. Two
+    concurrent 4 MP SR x4 requests were measured at +4272 MB -- exactly 2x the
+    single-request peak -- and the rate limiter's 30-token bucket is enough to
+    launch 30 of them at once, so the pixel cap alone does not bound memory.
+    The wait is bounded so a stuck queue sheds load with 503 instead of
+    holding connections open indefinitely.
+    """
+    if not _INFERENCE_SEM.acquire(timeout=INFERENCE_QUEUE_TIMEOUT):
+        return JSONResponse(
+            status_code=503,
+            content={"error": "server busy; retry shortly"},
+            headers={"Retry-After": "5"},
+        )
+    try:
+        return _predict_sync(raw, task, scale)
+    finally:
+        _INFERENCE_SEM.release()
 
 
 def _predict_sync(raw: bytes, task: str, scale: int):

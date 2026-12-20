@@ -201,7 +201,7 @@ pixelforge-image-restoration/
 ## 🧪 Tests
 
 ```bash
-python -m pytest                                    # 101 passed, 1 skipped (the E2E module)
+python -m pytest                                    # 116 passed, 1 skipped (the E2E module)
 python -m pytest --cov --cov-report=term-missing    # coverage gate: 75%
 cd web && pnpm test && pnpm exec tsc --noEmit
 ```

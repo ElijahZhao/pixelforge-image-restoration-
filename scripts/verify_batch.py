@@ -123,7 +123,7 @@ def main() -> int:
         if p_pth:
             try:
                 import torch
-                obj = torch.load(p_pth, map_location="cpu", weights_only=False)
+                obj = torch.load(p_pth, map_location="cpu", weights_only=True)
             except Exception as exc:
                 problems.append(f"seed {seed}: 权重读不出来 {type(exc).__name__}: {exc}")
                 obj = None

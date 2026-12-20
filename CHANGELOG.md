@@ -5,6 +5,40 @@
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.13.0] - 2026-12-20
+
+**对外服务的安全加固**。起因是一次针对性审计：实际启动服务并做攻击性测试（并发压测、超大上传、伪造请求头），而不只是读代码。下面每一条都有实测数据，修复后同样实测复验。
+
+### Fixed
+- **内存放大 DoS：16.8 KB 的上传可换来 2.2 GB 内存**（`serve/app.py`）。像素上限按**输入**像素数算（`MAX_INPUT_PIXELS = 4_000_000`），但 SRResNet 的上采样层在 `lr×4` 分辨率上产生 1024 通道激活，PixelShuffle 之后又是 64 通道的全分辨率张量，各约 1 GB。实测（单请求，CPU）：
+
+  | 输入 | 文件大小 | 进程 RSS 增量 | 耗时 |
+  |---|---|---|---|
+  | 2000×2000（4 MP）SR ×4 | 16.8 KB | **+2242 MB** | 8.3 s |
+  | 2000×2000（4 MP）SR ×2 | 16.8 KB | **+2289 MB** | 14.9 s |
+  | 2000×2000（4 MP）低光 | 小 | **+1585 MB** | 3.4 s |
+
+  放大倍数约 **13 万倍**。×2 与 ×4 峰值几乎相同，因为 ×4 上采样卷积多出来的通道数正好被它更小的空间网格抵消。**公开的 Streamlit 入口反而一直是安全的**（`MAX_INPUT_PIXELS = 1_200_000`，超限先等比缩小），两处口径不一致，FastAPI 这边漏了。现改为 **1.2 MP**，与 Streamlit 对齐——按实测约 512 B/像素（SR）/ 400 B/像素（低光）计，单请求峰值压到 600 MB 以内。
+- **并发推理让内存峰值线性叠加**（`serve/app.py`）。`run_in_threadpool` 用 anyio 默认线程池（40 线程），没有并发信号量。实测两个并发 4 MP SR ×4 请求达 **+4272 MB**，恰为单请求的 2 倍；限流挡不住——单 IP 令牌桶有 30 个令牌，足够一次性发起 30 个并发。现加 `MAX_CONCURRENT_INFERENCE`（默认 **1**）。默认值取 1 而非 2 是实测结论：torch 单次推理已占满全部核，并发只会互相抢线程——4 个 1.2 MP 请求在 limit=1 时总耗时 7.5 s、峰值 +931 MB，limit=2 时反而 9.1 s、+1560 MB，**串行既更快也更省**。等待有 `INFERENCE_QUEUE_TIMEOUT`（默认 30 s）兜底，超时返回 503 而不是无限期占着连接。
+- **体积上限在 handler 里检查为时已晚**（`serve/app.py`）。`image: UploadFile = File(...)` 让 FastAPI 在 handler 执行**之前**就解析完 multipart 并落盘，所以 handler 里的 Content-Length 检查根本不是"提前拒绝"：实测 40 MB chunked 上传（无 Content-Length）被**完整写入** `/tmp` 临时文件（进程 fd 显示 41.9 MB）之后才返回 413。现改为 ASGI 中间件包装 `receive`，边读边计数，超限立刻中断流并直接发出 413。实测复验：落盘量 **41.9 MB → 10.4 MB**，耗时 3.5 s → 1.6 s。
+  - 中间件**自己发 413 而非抛异常**：从 `receive` 抛出的异常会被 Starlette 的 multipart 解析器吞掉，统一报成 400 `There was an error parsing the body`（实测），客户端看不到真实原因。
+  - **中间件顺序是陷阱**：`add_middleware` 是**前插**，最后注册的在最外层。用 `@app.middleware("http")` 加安全响应头会装上 Starlette 的 `BaseHTTPMiddleware`，它会先缓冲整个请求体——若它位于体积限制之外，上限就形同虚设（实测表现为返回 400 而非 413）。因此两个中间件都写成原生 ASGI，并新增测试直接断言栈顺序。
+- **CORS 默认 `*`**（`serve/app.py`）。服务无认证、无用户数据，开放 CORS 不构成数据泄露，但任何网站都能用 JS 把这台机器当免费算力。默认值太容易漏配。现改为**默认不启用 CORS**；Next.js 前端本来就不需要它（`NEXT_PUBLIC_API_URL` 未设时走同源 `/api/*`，由 `next.config.mjs` 代理）。需要浏览器直连时显式设 `ALLOWED_ORIGINS`。同时 `allow_headers` 由 `["*"]` 收窄为 `["Content-Type", "Accept"]`。
+- **加载权重会执行其中的任意代码**（`scripts/protocol_matrix.py`、`scripts/verify_batch.py`）。两处 `torch.load(..., weights_only=False)` 显式关掉了安全加载。`.pth` 是 pickle，反序列化不可信文件即执行任意代码。实测对比：`weights_only=False` 加载含 `__reduce__` payload 的 checkpoint **确实执行了命令**，`weights_only=True` 则以 `UnpicklingError` 拒绝。现均改为 `weights_only=True`，并验证仓库内全部 checkpoint（`models/*_best.pth`）在受限反序列化器下仍可正常加载。
+
+### Added
+- 新增 15 项回归测试（`tests/test_api_guards.py`），全部**直接驱动生产代码**，不复制逻辑：像素上限必须与 Streamlit 一致、4 MP 图必须在推理前被拒、推理必须串行、排队不得阻塞事件循环、队列超时必须 503、体积超限必须在流式阶段中止、**流式限制必须真正装进 app 栈**（直接驱动中间件类的测试在中间件未注册时依然全绿，故补了走完整栈的版本）、中间件顺序不得被缓冲型中间件包住、文档端点默认关闭、默认不允许跨域、安全响应头齐全、两个加载器不得关闭安全反序列化、真实 checkpoint 必须能在受限反序列化器下加载。
+- **变异测试**：逐项故意破坏生产代码，确认测试能检出。9 项变异全部被抓住（像素上限改回 4 MP、信号量挪回协程、CORS 改回 `*`、文档端点默认开启、去掉安全头、移除流式中间件注册、中间件改回抛异常、`weights_only` 改回 `False`、安全头改回 `BaseHTTPMiddleware`）。其中两项最初**没被抓住**，据此补了测试——`TestClient` 每次请求新建事件循环，因此"排队阻塞事件循环"的测试必须用 context-managed client 才能看到缺陷。
+- 新增环境变量 `MAX_CONCURRENT_INFERENCE`、`INFERENCE_QUEUE_TIMEOUT`、`ENABLE_API_DOCS`；`docs/API.md` 与 `DEPLOY.md` 的环境变量表、错误码表同步更新（含新增的 503）。
+- 安全响应头：`X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、`Referrer-Policy: no-referrer`、`Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`。
+- `deploy/streamlit/.streamlit/config.toml` 补 `[server] maxUploadSize = 10`（MB）。此前只有 theme 段，Streamlit 默认允许 200 MB，而应用在推理前本就会缩到 1.2 MP。
+- 测试总数由 101 增至 **116 passed, 1 skipped**。
+
+### Changed
+- `/docs`、`/redoc`、`/openapi.json` **默认关闭**（`ENABLE_API_DOCS=1` 开启）。它们会公开全部路由、入参与错误形状，公网部署时等于免费提供接口清单；`docs/API.md` 是手写参考，不依赖这些端点。
+- CI 的工具链改为锁定版本：`pip==26.0.1`、`pytest-cov==7.1.0`、`pip-audit==2.10.1`。此前 `pip install --upgrade pip` 与裸 `pip install pytest-cov` 都解析为当天最新版，一次 PyPI 上传就能改变 CI 实际执行的代码，连带改变覆盖率门槛的含义。
+- 覆盖率 87%，`serve/app.py` 单文件 88%；Ruff F 类 0 项，全量告警 163 项（与改动前一致，未新增）。
+
 ## [1.12.2] - 2026-11-11
 
 **训练侧数据管道的两处静默缺陷修复**。两处都不报错、不告警，只是让验证数字悄悄失真；均经复现确认，并补了回归测试。

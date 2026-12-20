@@ -168,7 +168,7 @@ def load_model(path, task, scale):
     except Exception:  # noqa: BLE001 - not a TorchScript file, fall through
         pass
 
-    ck = torch.load(path, map_location="cpu", weights_only=False)
+    ck = torch.load(path, map_location="cpu", weights_only=True)
     state = ck.get("state_dict", ck) if isinstance(ck, dict) else ck
     name = ck.get("model") if isinstance(ck, dict) else None
     sc = ck.get("scale", scale) if isinstance(ck, dict) else scale

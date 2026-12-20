@@ -24,10 +24,15 @@ jobs:
             requirements-dev.lock.txt
 
       - name: Install dependencies
+        # Tooling is pinned. `pip install --upgrade pip` and a bare
+        # `pip install pytest-cov` both resolve to whatever is newest on the
+        # day the job runs, so a single upload to PyPI changes what CI
+        # executes -- and the coverage gate's meaning along with it. The
+        # versions below are the ones the suite is verified against locally.
         run: |
-          python -m pip install --upgrade pip
+          python -m pip install --upgrade pip==26.0.1
           pip install -r requirements.lock.txt -r requirements-dev.lock.txt
-          pip install pytest-cov
+          pip install pytest-cov==7.1.0
 
       - name: Run test suite (with coverage gate)
         run: python -m pytest --cov --cov-report=term-missing --cov-fail-under=75
@@ -53,7 +58,10 @@ jobs:
           python-version: "3.11"
 
       - name: Install pip-audit
-        run: python -m pip install pip-audit
+        # Pinned: the auditor decides which CVEs the job reports, so a
+        # floating version can change the gate's verdict without any change
+        # to this repository.
+        run: python -m pip install pip-audit==2.10.1
 
       # Audits the lock file, so the checked set matches what actually ships.
       # If a CVE has no fix yet, add it to .pip-audit-ignore with a reason

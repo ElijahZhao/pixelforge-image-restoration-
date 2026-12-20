@@ -6,8 +6,9 @@
 uvicorn serve.app:app --host 0.0.0.0 --port 8000
 ```
 
-启动后 FastAPI 会自动挂载交互式文档：`/docs`（Swagger UI）与 `/openapi.json`。
-本文件是手写版本，只写这个服务实际会返回的东西，不重复框架自动生成的部分。
+交互式文档（`/docs` Swagger UI 与 `/openapi.json`）**默认关闭**：它们会把全部路由、
+入参和错误形状公开出来，公网部署时等于免费提供接口清单。需要时用 `ENABLE_API_DOCS=1` 打开。
+本文件是手写版本，只写这个服务实际会返回的东西，不依赖那两个端点。
 
 ---
 
@@ -74,11 +75,12 @@ uvicorn serve.app:app --host 0.0.0.0 --port 8000
 | 状态码 | 触发条件 | `error` 内容 |
 |---|---|---|
 | 413 | 上传体积 > `MAX_UPLOAD_BYTES`（默认 10 MB） | `upload too large (>N bytes)` |
-| 413 | 像素数 > `MAX_INPUT_PIXELS`（默认 4 MP） | `image too large (WxH = N pixels; limit M)` |
+| 413 | 像素数 > `MAX_INPUT_PIXELS`（默认 1.2 MP） | `image too large (WxH = N pixels; limit M)` |
 | 413 | 图片头声明的尺寸在解码时触发 PIL 炸弹保护 | `image too large (limit N pixels)` |
 | 422 | `task` 不是 `sr` / `lowlight` | `task must be 'sr' or 'lowlight'` |
 | 422 | 文件不是有效图片 | `uploaded file is not a valid image` |
 | 429 | 触发限流 | `too many requests; slow down`，带 `Retry-After: 2` |
+| 503 | 等待推理槽位超过 `INFERENCE_QUEUE_TIMEOUT` | `server busy; retry shortly`，带 `Retry-After: 5` |
 
 注意像素数是在**解码之前**用文件头 `.size` 校验的：字节数小不代表内存小，一张几十 KB 的 PNG 可以声明 8000×8000，`.convert("RGB")` 会按声明尺寸分配内存。所以先卡尺寸、再解码。
 
@@ -109,9 +111,12 @@ python train/export.py --checkpoint models/sr_generator_scale2_best.pth \
 
 | 变量 | 默认 | 含义 |
 |---|---|---|
-| `MAX_UPLOAD_BYTES` | `10485760`（10 MB） | 单次上传的字节上限 |
-| `MAX_INPUT_PIXELS` | `4000000`（~4 MP） | 解码后的像素数上限，同时作为 PIL 的解压炸弹阈值 |
-| `ALLOWED_ORIGINS` | `*` | CORS 允许来源，逗号分隔。**生产环境要设成具体域名** |
+| `MAX_UPLOAD_BYTES` | `10485760`（10 MB） | 单次上传的字节上限，**在流式接收阶段**就生效（ASGI 中间件），超限直接 413，不会先把整个 body 收完 |
+| `MAX_INPUT_PIXELS` | `1200000`（~1.2 MP） | 解码后的像素数上限，同时作为 PIL 的解压炸弹阈值。与 Streamlit 演示一致 |
+| `MAX_CONCURRENT_INFERENCE` | `1` | 同时执行的推理数。并发推理会线性叠加内存峰值（实测 2 个并发 = 2 倍），且 torch 单次推理已占满所有核，串行反而更快 |
+| `INFERENCE_QUEUE_TIMEOUT` | `30` | 等待推理槽位的秒数，超时返回 503 |
+| `ALLOWED_ORIGINS` | *(空，即不允许跨域)* | CORS 允许来源，逗号分隔。默认不启用 CORS；前端用同源 `/api/*` 时不需要它 |
+| `ENABLE_API_DOCS` | `0` | 设为 `1` 时挂载 `/docs`、`/redoc`、`/openapi.json` |
 | `RATE_LIMIT_CAPACITY` | `30` | 每个 IP 的突发请求数 |
 | `RATE_LIMIT_REFILL_PER_SEC` | `0.5` | 令牌补充速率（0.5/s ≈ 30 次/分） |
 

@@ -43,8 +43,10 @@ cd web && pnpm install && pnpm dev
   FastAPI service at `http://localhost:8000` — perfect for local dev with no
   CORS issues. In production, set `NEXT_PUBLIC_API_URL` to your deployed
   backend (e.g. your VPS URL) so the browser calls it directly.
-- CORS is open (`*`) in `serve/app.py` for convenience — tighten it to your
-  frontend domain before going public.
+- CORS is **off by default** in `serve/app.py`. With `NEXT_PUBLIC_API_URL`
+  unset the frontend calls the same-origin `/api/*` path and needs no CORS at
+  all; if the browser must call this service directly, set `ALLOWED_ORIGINS`
+  to the frontend's origin.
 
 ### Environment variables
 
@@ -53,9 +55,12 @@ is set.
 
 | Variable | Default | What it does |
 |---|---|---|
-| `ALLOWED_ORIGINS` | `*` | Comma-separated CORS allow-list. Set it to your frontend origin before going public. |
-| `MAX_UPLOAD_BYTES` | `10485760` (10 MB) | Hard cap on the request body. Oversized requests are refused with 413 before they are decoded. |
-| `MAX_INPUT_PIXELS` | `4000000` (~4 MP) | Hard cap on the decoded pixel count, checked from the image header before decoding. |
+| `ALLOWED_ORIGINS` | *(empty — no cross-origin access)* | Comma-separated CORS allow-list. Empty means no CORS middleware is installed. Set it to your frontend origin if the browser calls this service directly. |
+| `MAX_UPLOAD_BYTES` | `10485760` (10 MB) | Hard cap on the request body, enforced **while the body streams** (ASGI middleware) so an oversized upload is cut off instead of being received in full first. |
+| `MAX_INPUT_PIXELS` | `1200000` (~1.2 MP) | Hard cap on the decoded pixel count, checked from the image header before decoding. Matches the Streamlit demo. The old 4 MP default let a single 16.8 KB PNG allocate ~2.2 GB. |
+| `MAX_CONCURRENT_INFERENCE` | `1` | How many inferences may run at once. Concurrent inferences stack their memory peaks linearly (measured: two 4 MP requests = exactly 2x one), and torch already saturates every core for one inference, so serialising is both faster and cheaper here. |
+| `INFERENCE_QUEUE_TIMEOUT` | `30` | Seconds a request may wait for an inference slot before being shed with 503. |
+| `ENABLE_API_DOCS` | `0` | Set to `1` to mount `/docs`, `/redoc` and `/openapi.json`. Off by default: they publish the full route inventory. |
 | `RATE_LIMIT_CAPACITY` | `30` | Token bucket size per client IP (burst). |
 | `RATE_LIMIT_REFILL_PER_SEC` | `0.5` | Token refill rate per second, i.e. ~30 requests/minute sustained. |
 | `RATE_LIMIT_BUCKET_IDLE_SECONDS` | `3600` | Idle buckets are swept after this long, so the limiter cannot pin memory. |

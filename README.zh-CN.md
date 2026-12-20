@@ -181,7 +181,7 @@ pixelforge-image-restoration/
 ## 🧪 测试
 
 ```bash
-python -m pytest                                    # 101 passed, 1 skipped（跳过的是 E2E 模块）
+python -m pytest                                    # 116 passed, 1 skipped（跳过的是 E2E 模块）
 python -m pytest --cov --cov-report=term-missing    # 覆盖率门禁 75%
 cd web && pnpm test && pnpm exec tsc --noEmit
 ```
