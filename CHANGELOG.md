@@ -5,6 +5,35 @@
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.13.1] - 2026-12-22
+
+**依赖锁定与镜像构建修复**。起因是复查上一轮的镜像构建失败：原以为与代码改动无关，实测后确认根因在锁定文件本身，并且顺带发现锁文件里锁了一整棵用不到的依赖树。下面每一条都有实测数据。
+
+### Fixed
+- **镜像构建会被 PyTorch 索引拖到慢域名**（`requirements.lock.txt`、`Dockerfile`）。锁文件里的 `--extra-index-url https://download.pytorch.org/whl/cpu` 并不是 torch 专用索引：它**镜像了整个 PyPI**，且页面里的链接全部指向 `files.pythonhosted.org`（实测 `https://download.pytorch.org/whl/cpu/mpmath/` 返回 88 个链接，全是该域名）。pip 在多索引下会合并候选，于是**每一个普通包**都从那个域名拉取。实测对比：
+
+  | 路径 | 速度 |
+  |---|---|
+  | 腾讯 PyPI 镜像（宿主机 curl / Python / 容器内 Python） | 11.2 / 8.7 / 8.1 MB/s |
+  | pip + 双索引（容器内） | **11 kB/s**，读超时 |
+
+  原构建在 `pip install --upgrade pip` 这一步（走官方 PyPI）就超时失败，**根本没开始装项目依赖**。现改为：锁文件不再写入任何索引行（`--no-emit-index-url`）；`Dockerfile` 与 CI 先用 `--no-deps` + 单一 PyTorch 索引只装 `torch`/`torchvision`（实测该路径只从 `download-r2.pytorch.org` 取这两个 wheel，完全不碰 `files.pythonhosted.org`），其余依赖再从锁文件安装——此时 pip 因版本已满足而跳过 torch。`PIP_INDEX_URL` 改为构建参数，可覆盖为任意镜像。**实测：同一网络下构建由超时失败变为 1 分 31 秒成功。**
+- **锁文件锁了 27 个运行时用不到的包**（`requirements.lock.txt`）。`gradio` 及其整棵依赖树（`pandas`、`huggingface-hub`、`httpx`/`httpx2`、`opentelemetry`、`pydub`、`typer`、`rich` 等）只出现在锁文件自己里，`requirements.txt` 与全部源码都未引用——锁文件是从某个含 gradio 的旧版输入文件生成后没再重新编译。现由新的 `requirements-serve.txt` 重新 `pip-compile` 生成：**59 → 32 个包，移除 27 个，新增 0 个，其余包版本逐个比对完全未变**。镜像 **1.27 GB → 1.16 GB**。
+- **开发锁文件漏了 `pytest-cov`**（`requirements-dev.lock.txt`）。`requirements-dev.txt` 明确要求 `pytest-cov>=5`，但锁文件里既没有 `pytest-cov` 也没有 `coverage`，CI 只能另外裸装一个版本来兜底。重新生成后两者都在锁内（`pytest-cov==7.1.0`、`coverage[toml]==7.18.0`），与 CI 原先单独安装的版本一致。
+
+### Added
+- `requirements-serve.txt`：`requirements.txt` + 固定 CPU 版 `torch`/`torchvision`，作为锁文件的输入。根 `requirements.txt` 故意不声明 torch（避免把 AutoDL/Colab 预装的 CUDA 版降级），镜像与 CI 需要一个确定的 CPU 版，因此单独一个输入文件；文件内注明了重新生成锁文件的完整命令与 `--no-emit-index-url` 的原因。
+
+### Changed
+- `CONTRIBUTING.md` 的安装步骤改为两步（与 Dockerfile、CI 一致），测试数由 101 更正为 **116 passed, 1 skipped**。
+- CI 三个 job（`test` / `audit` / `paper`）同步改为先装 torch 再装锁文件；`pip-audit` 在命令行显式传入 PyTorch 索引（锁文件里不再有索引行）。
+- `deploy/streamlit/requirements.txt` 的注释更正：原文称根锁文件"pulls the CUDA-capable torch"，与事实不符——根锁文件一直固定的是 CPU 版 `torch==2.4.1+cpu`。
+
+### 复验
+- 镜像构建成功（1 分 31 秒），容器内 `/api/health` 三个引擎均为 `ml`，`pip list` 中 gradio/pandas/huggingface 包数为 **0**，torch 2.4.1+cpu / fastapi 0.142.2 / numpy 2.4.6 / pillow 13.0.0 与改动前一致。
+- 上一轮的全部安全行为在新镜像内逐项复验通过：推理 200（`engine=ml`）、1.96 MP 输入 413、限速 1 MB/s 上传 20 MB 在 **10.06 s** 返回 413 且实际只发送 10.55 MB、`/docs`·`/redoc`·`/openapi.json` 均 404、四个安全响应头齐全、任意 Origin 不返回 `Access-Control-Allow-Origin`。
+- 本地全套测试：**116 passed, 1 skipped**。
+
 ## [1.13.0] - 2026-12-20
 
 **对外服务的安全加固**。起因是一次针对性审计：实际启动服务并做攻击性测试（并发压测、超大上传、伪造请求头），而不只是读代码。下面每一条都有实测数据，修复后同样实测复验。

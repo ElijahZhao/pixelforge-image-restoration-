@@ -141,6 +141,8 @@ pnpm dev                                           # http://localhost:3000
 
 ```bash
 docker build -t pixelforge-serve .
+# 访问 PyPI 较慢时，可让构建走镜像源（torch 仍从 PyTorch 官方索引安装，不受影响）：
+#   docker build --build-arg PIP_INDEX_URL=https://mirrors.tencent.com/pypi/simple/ -t pixelforge-serve .
 docker run -p 8000:8000 pixelforge-serve
 ```
 

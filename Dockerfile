@@ -8,11 +8,20 @@
 #
 # Build:
 #   docker build -t pixelforge-serve .
+#   # behind a slow link to PyPI, use a mirror for everything but torch:
+#   docker build --build-arg PIP_INDEX_URL=https://mirrors.tencent.com/pypi/simple/ \
+#       -t pixelforge-serve .
 # Run:
 #   docker run -p 8000:8000 pixelforge-serve
 #   docker run -p 8000:8000 -e ALLOWED_ORIGINS=https://your-frontend pixelforge-serve
 
 FROM python:3.11-slim
+
+# Where every dependency except torch comes from. Kept as a build arg so a
+# mirror can be substituted without editing this file; the default matches what
+# the lock file used to hard-code.
+ARG PIP_INDEX_URL=https://mirrors.tencent.com/pypi/simple/
+ENV PIP_INDEX_URL=${PIP_INDEX_URL}
 
 # torch's CPU wheels pull in libgomp at import time; without it the process
 # dies on `import torch` with a cryptic shared-object error. Everything else
@@ -27,7 +36,24 @@ WORKDIR /app
 # lock file (fully pinned) rather than requirements.txt, so the image matches
 # what CI audits with pip-audit.
 COPY requirements.lock.txt ./
+
+# Two steps, on purpose.
+#
+# 1) torch/torchvision come from the PyTorch index alone, with --no-deps.
+#    That index is not torch-only: it mirrors the whole of PyPI and links
+#    every file to files.pythonhosted.org. Used as an --extra-index-url (as
+#    the lock file used to do) it makes pip merge those candidates for EVERY
+#    package, so ordinary dependencies get pulled from that host too --
+#    measured on a restricted network: 11 kB/s and a read timeout, against
+#    11 MB/s from a mirror. --no-deps keeps the dependency lookup out of it.
+# 2) Everything else comes from the lock file, which therefore carries no
+#    index line of its own. torch's own dependencies are pinned there, and
+#    pip skips torch itself because step 1 already installed that exact
+#    version.
 RUN pip install --no-cache-dir --upgrade pip \
+    && pip install --no-cache-dir --no-deps \
+        --index-url https://download.pytorch.org/whl/cpu \
+        torch==2.4.1+cpu torchvision==0.19.1+cpu \
     && pip install --no-cache-dir -r requirements.lock.txt
 
 # Bake the trained weights into the image: serve/model_loader.py looks for

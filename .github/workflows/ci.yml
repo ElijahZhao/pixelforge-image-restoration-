@@ -24,15 +24,22 @@ jobs:
             requirements-dev.lock.txt
 
       - name: Install dependencies
-        # Tooling is pinned. `pip install --upgrade pip` and a bare
-        # `pip install pytest-cov` both resolve to whatever is newest on the
-        # day the job runs, so a single upload to PyPI changes what CI
-        # executes -- and the coverage gate's meaning along with it. The
-        # versions below are the ones the suite is verified against locally.
+        # Tooling is pinned. `pip install --upgrade pip` resolves to whatever
+        # is newest on the day the job runs, so a single upload to PyPI
+        # changes what CI executes -- and the coverage gate's meaning along
+        # with it. The version below is the one the suite is verified against
+        # locally; pytest-cov is now pinned in requirements-dev.lock.txt.
+        #
+        # torch comes from the PyTorch index alone, with --no-deps. That index
+        # mirrors the whole of PyPI and links every file to
+        # files.pythonhosted.org, so used as an --extra-index-url it would
+        # also supply the other packages. Neither lock file carries an index
+        # line for that reason; both take pip's default (PyPI) here.
         run: |
           python -m pip install --upgrade pip==26.0.1
+          pip install --no-deps --index-url https://download.pytorch.org/whl/cpu \
+            torch==2.4.1+cpu torchvision==0.19.1+cpu
           pip install -r requirements.lock.txt -r requirements-dev.lock.txt
-          pip install pytest-cov==7.1.0
 
       - name: Run test suite (with coverage gate)
         run: python -m pytest --cov --cov-report=term-missing --cov-fail-under=75
@@ -66,8 +73,14 @@ jobs:
       # Audits the lock file, so the checked set matches what actually ships.
       # If a CVE has no fix yet, add it to .pip-audit-ignore with a reason
       # instead of dropping the check.
+      #
+      # The PyTorch index is passed on the command line because the lock pins
+      # torch==2.4.1+cpu, which exists only there. It is deliberately NOT
+      # written into the lock: see the note at the top of that file.
       - name: Audit locked runtime dependencies
-        run: pip-audit -r requirements.lock.txt
+        run: |
+          pip-audit -r requirements.lock.txt \
+            --extra-index-url https://download.pytorch.org/whl/cpu
 
   frontend:
     name: frontend build (tsc + next build)
@@ -124,7 +137,11 @@ jobs:
           python-version: "3.11"
 
       - name: Install dependencies
-        run: pip install -r requirements.lock.txt
+        # Same two-step install as the test job; see the note there.
+        run: |
+          pip install --no-deps --index-url https://download.pytorch.org/whl/cpu \
+            torch==2.4.1+cpu torchvision==0.19.1+cpu
+          pip install -r requirements.lock.txt
 
       # The manuscript is compiled for real, so the job needs a LaTeX
       # toolchain. texlive-latex-recommended plus texlive-latex-extra

@@ -160,6 +160,9 @@ pnpm dev                                           # http://localhost:3000
 
 ```bash
 docker build -t pixelforge-serve .
+# On a slow link to PyPI, point the build at a mirror (torch still comes from
+# PyTorch's own index, so its CPU wheels are unaffected):
+#   docker build --build-arg PIP_INDEX_URL=https://mirrors.tencent.com/pypi/simple/ -t pixelforge-serve .
 docker run -p 8000:8000 pixelforge-serve
 ```
 

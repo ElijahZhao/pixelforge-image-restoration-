@@ -13,7 +13,13 @@ git clone https://github.com/ElijahZhao/pixelforge-image-restoration-.git
 cd pixelforge-image-restoration-
 
 # 2) 安装依赖（推荐用锁定的版本以保证可复现）
-pip install -r requirements.lock.txt
+#    torch 的 CPU 版只存在于 PyTorch 索引，而该索引镜像了整个 PyPI、链接全部
+#    指向 files.pythonhosted.org——若把它写成 --extra-index-url，pip 会连其它
+#    包也从那里拉。所以单独用 --no-deps 装它，其余依赖走锁文件（锁文件里
+#    因此不含任何索引行）。
+pip install --no-deps --index-url https://download.pytorch.org/whl/cpu \
+  torch==2.4.1+cpu torchvision==0.19.1+cpu
+pip install -r requirements.lock.txt -r requirements-dev.lock.txt
 
 # 3) 前端（可选）
 cd web && cp .env.local.example .env.local && pnpm install
@@ -25,7 +31,7 @@ cd web && cp .env.local.example .env.local && pnpm install
 ## 运行测试
 
 ```bash
-# 全套（训练单元测试 + API 冒烟 + 真实权重集成测试），应输出 101 passed, 1 skipped
+# 全套（训练单元测试 + API 冒烟 + 真实权重集成测试），应输出 116 passed, 1 skipped
 python -m pytest
 
 # 仅训练侧（不依赖 pytest 的旧入口，仍保留）

@@ -1,0 +1,26 @@
+# Input for the fully-pinned requirements.lock.txt used by the Docker image
+# and by CI.
+#
+# WHY THIS FILE EXISTS: the root requirements.txt deliberately does NOT
+# declare torch/torchvision. On AutoDL/Colab the GPU image already ships a
+# CUDA build (e.g. 2.8.0+cu128), and declaring torch there would downgrade or
+# replace it with a CPU wheel. The Docker image and CI, however, need one
+# exact CPU build, so it is pinned here instead of in requirements.txt.
+#
+# Regenerate the lock with:
+#   pip-compile --no-emit-index-url \
+#       --extra-index-url https://download.pytorch.org/whl/cpu \
+#       --output-file=requirements.lock.txt requirements-serve.txt
+#
+# `--no-emit-index-url` is required: the PyTorch index mirrors the whole of
+# PyPI and links every file to files.pythonhosted.org, so if it is written
+# into the lock, pip merges its candidates for EVERY package and pulls
+# ordinary dependencies from that host -- which is slow or unreachable on
+# restricted networks. The Dockerfile installs torch from that index
+# explicitly, with --no-deps, so nothing else is affected by it.
+
+-r requirements.txt
+
+# CPU-only wheels. The +cpu local version exists only on the PyTorch index.
+torch==2.4.1+cpu
+torchvision==0.19.1+cpu
