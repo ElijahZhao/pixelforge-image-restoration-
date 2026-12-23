@@ -5,6 +5,23 @@
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.13.2] - 2026-12-22
+
+**升级两个有已知漏洞的补丁级依赖**。用 OSV 扫描 `requirements.lock.txt` 时发现 57 条已知漏洞（filelock 30、torch 24、opentelemetry-api 1、pillow 1）。本条只处理**不参与推理计算**的两个包，torch 单独评估（见下）。
+
+### Changed
+- `filelock` 4.2.1 → **4.3.0**、opentelemetry-api 1.45.1 → **1.45.2**（`requirements.lock.txt`）。两者都不在推理路径上：filelock 是多进程训练用的文件锁，opentelemetry-api 是链路追踪接口，单进程推理服务运行时不调用它们。锁文件其余 30 个包的版本**逐个比对未变**，包数仍为 32。
+- 升级理由：OSV 报告 filelock 4.2.1 有 30 条已知漏洞（修复版本 4.3.0 / 4.2.12），opentelemetry-api 1.45.1 有 1 条（修复版本 1.45.2）。**这两个包在论文、`FACTS.md` 与全部源码中都未被提及，升级不涉及论文中的任何表述。**
+
+### 复验
+- OSV 复扫：已知漏洞 **57 → 26 条**（filelock 30 → 0、opentelemetry-api 1 → 0；剩余为 torch 24 条、pillow 1 条）。
+- 镜像构建成功；容器内实测 `filelock 4.3.0` / `opentelemetry-api 1.45.2` / `torch 2.4.1+cpu`（未变）；`/api/health` 三引擎均为 `ml`；推理 200（`engine=ml`）；1.96 MP 输入 413；`/docs` 404；安全响应头齐全。
+- 本地全套测试：**116 passed, 1 skipped**。
+
+### 未处理（需要单独评估）
+- **torch 2.4.1+cpu（24 条）**：升级到 2.10.0 属跨 6 个版本，而 `paper/FACTS.md` 的跨版本一致性证据只覆盖 **2.10 ↔ 2.11**，无法外推，必须实测升级前后的推理输出。论文报告的数字本身不受影响——它们来自训练/评测环境 **torch 2.11+cu128/cu130（T4）**，与镜像内的 2.4.1+cpu 是两套环境；论文中"跨环境一致性只在 PyTorch 2.10/2.11 与 CPU/GPU 间验证过"这句限定声明在升级到 2.10.0 后依然成立。
+- **pillow 13.0.0（1 条）**：OSV 未给出修复版本，无可升级目标。
+
 ## [1.13.1] - 2026-12-22
 
 **依赖锁定与镜像构建修复**。起因是复查上一轮的镜像构建失败：原以为与代码改动无关，实测后确认根因在锁定文件本身，并且顺带发现锁文件里锁了一整棵用不到的依赖树。下面每一条都有实测数据。

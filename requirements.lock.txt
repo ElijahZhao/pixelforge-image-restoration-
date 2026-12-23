@@ -29,7 +29,7 @@ click==8.5.0
 fastapi==0.142.2
     # via
     #   -r requirements.txt
-filelock==4.2.1
+filelock==4.3.0
     # via
     #   torch
 fsspec==2026.9.0
@@ -60,7 +60,7 @@ numpy==2.4.6
     # via
     #   -r requirements.txt
     #   torchvision
-opentelemetry-api==1.45.1
+opentelemetry-api==1.45.2
     # via
     #   fastapi
 pillow==13.0.0
