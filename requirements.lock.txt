@@ -85,16 +85,14 @@ pyyaml==6.0.3
 starlette==1.7.0
     # via
     #   fastapi
-sympy==1.14.0
-    # via
-    #   torch
-torch==2.4.1+cpu
+sympy==1.13.1
+    # via torch
+torch==2.6.0+cpu
     # via
     #   -r requirements-serve.txt
     #   torchvision
-torchvision==0.19.1+cpu
-    # via
-    #   -r requirements-serve.txt
+torchvision==0.21.0+cpu
+    # via -r requirements-serve.txt
 typing-extensions==4.16.0
     # via
     #   anyio

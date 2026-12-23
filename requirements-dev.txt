@@ -5,3 +5,10 @@
 pytest>=7
 pytest-cov>=5   # coverage gate, configured in pyproject.toml
 requests>=2.25   # used by tests/e2e and any health-check scripting
+# Required by starlette.testclient, which the API tests use. starlette 1.7.0
+# (pinned in requirements.lock.txt) moved TestClient from httpx to httpx2;
+# without this the three API test modules fail at collection with
+# "The starlette.testclient module requires the httpx2 package to be installed"
+# on a clean CI runner. It is a test-only dependency: the service itself
+# starts and serves without it.
+httpx2>=2.0

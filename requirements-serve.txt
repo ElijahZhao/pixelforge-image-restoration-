@@ -22,5 +22,5 @@
 -r requirements.txt
 
 # CPU-only wheels. The +cpu local version exists only on the PyTorch index.
-torch==2.4.1+cpu
-torchvision==0.19.1+cpu
+torch==2.6.0+cpu
+torchvision==0.21.0+cpu

@@ -53,7 +53,7 @@ COPY requirements.lock.txt ./
 RUN pip install --no-cache-dir --upgrade pip \
     && pip install --no-cache-dir --no-deps \
         --index-url https://download.pytorch.org/whl/cpu \
-        torch==2.4.1+cpu torchvision==0.19.1+cpu \
+        torch==2.6.0+cpu torchvision==0.21.0+cpu \
     && pip install --no-cache-dir -r requirements.lock.txt
 
 # Bake the trained weights into the image: serve/model_loader.py looks for

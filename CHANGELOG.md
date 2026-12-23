@@ -5,6 +5,34 @@
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.13.3] - 2026-12-22
+
+**升级 torch 并修复上一轮误删的测试依赖**。
+
+### Fixed
+- **CI 的 API 测试会在收集阶段直接失败**（`requirements-dev.txt`、`requirements-dev.lock.txt`）。上一版移除 gradio 依赖树时，把 `httpx2` 一并删掉了，而 `starlette` 1.7.0（锁文件固定版本）的 `TestClient` 已从 `httpx` 换成 `httpx2`——`tests/test_api_guards.py`、`test_api_smoke.py`、`test_inference_integration.py` 三个模块全部报 `The starlette.testclient module requires the httpx2 package to be installed` 而无法收集。**本地测试一直是绿的**，因为本地 `starlette` 是 0.50.0（仍用 `httpx`），掩盖了这个问题；只有干净环境的 CI 会暴露。现把 `httpx2` 作为测试依赖补进 `requirements-dev.txt` 并重新生成锁文件（新增 `httpx2`/`httpcore2`/`truststore`/`anyio`/`h11`/`typing-extensions`，**其余包版本零漂移**）。它只是测试依赖：服务本身不装也能正常启动并提供推理。
+
+### Changed
+- `torch` 2.4.1+cpu → **2.6.0+cpu**、`torchvision` 0.19.1+cpu → **0.21.0+cpu**（`requirements-serve.txt`、`requirements.lock.txt`、`Dockerfile`、CI 三个 job）。`sympy` 1.14.0 → **1.13.1**（torch 2.6.0 硬性要求 `sympy==1.13.1`，属于降级；sympy 是 torch 的编译期依赖，推理路径不调用）。
+- **为什么只升到 2.6.0**：PyTorch 官方 CPU 索引中 **Python 3.11 的最高版本就是 2.6.0+cpu**（2.7.0 及以上需要更高 Python）。OSV 列出的 24 条 torch 漏洞里，修复版本 ≤2.6.0 的只有 2 个 ID，因此本次消除 2 条；其余需要 Python 3.12+ 才能继续升级，属于更大改动（会与 CI 的 3.11、论文记录的 Py 3.11/3.13 环境不一致）。
+
+### 复验
+- **推理输出逐字节一致**。用同一份基准脚本（固定随机种子，SR×2 / SR×4 / 低光三个模型）对比三个 torch 版本，输出张量的 sha256 **完全相同**，sum/mean 差异为 **0**：
+
+  | 用例 | torch 2.4.1+cpu（容器） | torch 2.6.0+cpu（容器） | torch 2.10.0+cu128（本地） |
+  |---|---|---|---|
+  | sr_scale2 | `241f886b70…` | `241f886b70…` | `241f886b70…` |
+  | sr_scale4 | `b004996e45…` | `b004996e45…` | `b004996e45…` |
+  | lowlight | `48ce69ecc9…` | `48ce69ecc9…` | `48ce69ecc9…` |
+
+  这比 `paper/FACTS.md` 记录的口径更强（那里只说到"四项统计量差 0.0，1e-6 精度"）。**因此升级不改变任何推理结果，论文报告的数字不受影响**；论文中"跨环境一致性只在 PyTorch 2.10/2.11 与 CPU/GPU 间验证过"的限定声明依然成立。
+- **torch 2.6.0 镜像内跑全套测试：116 passed, 1 skipped**（镜像为 slim 版不含 git，需先装 git 才能通过 `test_env_snapshot_has_provenance`）。
+- OSV 复扫：已知漏洞 **57 → 24 条**（torch 24 → 22，pillow 1 条无修复版本）。
+
+### 未处理
+- **torch 剩余 22 条**：多数需要 `torch.load` 加载**不可信** checkpoint（`weights_only=True` 在 ≤2.5.1 仍可被绕过的那条已随 2.6.0 修复）、或需本地访问、或调用本服务不使用的能力（`torch.ops.profiler`、`ctc_loss`、pt2 加载）。本服务只用 `torch.jit.load` 读取仓库自带的 TorchScript 权重，不接受用户上传模型。
+- **pillow 13.0.0（1 条）**：OSV 未给出修复版本。
+
 ## [1.13.2] - 2026-12-22
 
 **升级两个有已知漏洞的补丁级依赖**。用 OSV 扫描 `requirements.lock.txt` 时发现 57 条已知漏洞（filelock 30、torch 24、opentelemetry-api 1、pillow 1）。本条只处理**不参与推理计算**的两个包，torch 单独评估（见下）。

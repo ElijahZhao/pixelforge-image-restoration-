@@ -8,6 +8,9 @@
 # No --index-url line is written into this file on purpose
 # (--no-emit-index-url): the install command chooses the index, so the same
 # lock works behind a mirror and on a runner with direct PyPI access.
+anyio==4.15.1
+    # via
+    #   httpx2
 certifi==2026.10.19
     # via
     #   requests
@@ -15,9 +18,21 @@ charset-normalizer==3.5.2
     # via
     #   requests
 coverage[toml]==7.18.0
-    # via pytest-cov
+    # via
+    #   pytest-cov
+h11==0.16.0
+    # via
+    #   httpcore2
+httpcore2==2.13.1
+    # via
+    #   httpx2
+httpx2==2.13.1
+    # via
+    #   -r requirements-dev.txt
 idna==3.20
     # via
+    #   anyio
+    #   httpx2
     #   requests
 iniconfig==2.3.0
     # via
@@ -37,10 +52,19 @@ pytest==9.1.1
     #   -r requirements-dev.txt
     #   pytest-cov
 pytest-cov==7.1.0
-    # via -r requirements-dev.txt
+    # via
+    #   -r requirements-dev.txt
 requests==2.34.2
     # via
     #   -r requirements-dev.txt
+truststore==0.10.4
+    # via
+    #   httpcore2
+    #   httpx2
+typing-extensions==4.16.0
+    # via
+    #   anyio
+    #   httpx2
 urllib3==2.8.0
     # via
     #   requests
