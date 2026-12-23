@@ -14,7 +14,7 @@
 
 ### Changed
 - `torch` 2.4.1+cpu → **2.6.0+cpu**、`torchvision` 0.19.1+cpu → **0.21.0+cpu**（`requirements-serve.txt`、`requirements.lock.txt`、`Dockerfile`、CI 三个 job）。`sympy` 1.14.0 → **1.13.1**（torch 2.6.0 硬性要求 `sympy==1.13.1`，属于降级；sympy 是 torch 的编译期依赖，推理路径不调用）。
-- **为什么只升到 2.6.0**：PyTorch 官方 CPU 索引中 **Python 3.11 的最高版本就是 2.6.0+cpu**（2.7.0 及以上需要更高 Python）。OSV 列出的 24 条 torch 漏洞里，修复版本 ≤2.6.0 的只有 2 个 ID，因此本次消除 2 条；其余需要 Python 3.12+ 才能继续升级，属于更大改动（会与 CI 的 3.11、论文记录的 Py 3.11/3.13 环境不一致）。
+- **为什么只升到 2.6.0**：PyTorch 官方 CPU 索引中 **Python 3.11 的最高版本就是 2.6.0+cpu**（2.7.0 及以上需要更高 Python）。OSV 逐条比对 ID：升级后**消除 6 条**（`PYSEC-2024-259`、`PYSEC-2025-189`、`PYSEC-2025-190`、`PYSEC-2025-192`，以及重复计数的 `PYSEC-2025-41` 两条）、**新增 4 条**（`PYSEC-2025-199`～`202`，这些漏洞的影响范围覆盖 2.6.0），**净减 2 条**。其余需要 Python 3.12+ 才能继续升级，属于更大改动（会与 CI 的 3.11、论文记录的 Py 3.11/3.13 环境不一致）。
 
 ### 复验
 - **推理输出逐字节一致**。用同一份基准脚本（固定随机种子，SR×2 / SR×4 / 低光三个模型）对比三个 torch 版本，输出张量的 sha256 **完全相同**，sum/mean 差异为 **0**：
@@ -27,7 +27,7 @@
 
   这比 `paper/FACTS.md` 记录的口径更强（那里只说到"四项统计量差 0.0，1e-6 精度"）。**因此升级不改变任何推理结果，论文报告的数字不受影响**；论文中"跨环境一致性只在 PyTorch 2.10/2.11 与 CPU/GPU 间验证过"的限定声明依然成立。
 - **torch 2.6.0 镜像内跑全套测试：116 passed, 1 skipped**（镜像为 slim 版不含 git，需先装 git 才能通过 `test_env_snapshot_has_provenance`）。
-- OSV 复扫：已知漏洞 **57 → 24 条**（torch 24 → 22，pillow 1 条无修复版本）。
+- OSV 复扫：已知漏洞 **56 → 23 条**（torch 24 → 22，pillow 1 条无修复版本）。
 
 ### 未处理
 - **torch 剩余 22 条**：多数需要 `torch.load` 加载**不可信** checkpoint（`weights_only=True` 在 ≤2.5.1 仍可被绕过的那条已随 2.6.0 修复）、或需本地访问、或调用本服务不使用的能力（`torch.ops.profiler`、`ctc_loss`、pt2 加载）。本服务只用 `torch.jit.load` 读取仓库自带的 TorchScript 权重，不接受用户上传模型。
@@ -35,14 +35,14 @@
 
 ## [1.13.2] - 2026-12-22
 
-**升级两个有已知漏洞的补丁级依赖**。用 OSV 扫描 `requirements.lock.txt` 时发现 57 条已知漏洞（filelock 30、torch 24、opentelemetry-api 1、pillow 1）。本条只处理**不参与推理计算**的两个包，torch 单独评估（见下）。
+**升级两个有已知漏洞的补丁级依赖**。用 OSV 扫描 `requirements.lock.txt` 时发现 56 条已知漏洞（filelock 30、torch 24、opentelemetry-api 1、pillow 1）。本条只处理**不参与推理计算**的两个包，torch 单独评估（见下）。
 
 ### Changed
 - `filelock` 4.2.1 → **4.3.0**、opentelemetry-api 1.45.1 → **1.45.2**（`requirements.lock.txt`）。两者都不在推理路径上：filelock 是多进程训练用的文件锁，opentelemetry-api 是链路追踪接口，单进程推理服务运行时不调用它们。锁文件其余 30 个包的版本**逐个比对未变**，包数仍为 32。
 - 升级理由：OSV 报告 filelock 4.2.1 有 30 条已知漏洞（修复版本 4.3.0 / 4.2.12），opentelemetry-api 1.45.1 有 1 条（修复版本 1.45.2）。**这两个包在论文、`FACTS.md` 与全部源码中都未被提及，升级不涉及论文中的任何表述。**
 
 ### 复验
-- OSV 复扫：已知漏洞 **57 → 26 条**（filelock 30 → 0、opentelemetry-api 1 → 0；剩余为 torch 24 条、pillow 1 条）。
+- OSV 复扫：已知漏洞 **56 → 25 条**（filelock 30 → 0、opentelemetry-api 1 → 0；剩余为 torch 24 条、pillow 1 条）。
 - 镜像构建成功；容器内实测 `filelock 4.3.0` / `opentelemetry-api 1.45.2` / `torch 2.4.1+cpu`（未变）；`/api/health` 三引擎均为 `ml`；推理 200（`engine=ml`）；1.96 MP 输入 413；`/docs` 404；安全响应头齐全。
 - 本地全套测试：**116 passed, 1 skipped**。
 
