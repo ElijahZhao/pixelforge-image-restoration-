@@ -5,6 +5,19 @@
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.13.4] - 2026-12-23
+
+**修复让 CI 连续失败三次提交的测试缺陷**。
+
+### Fixed
+- **CI 的 `pytest` job 从 `0ff68b9` 起一直是红的**（`tests/test_api_guards.py`）。`test_real_checkpoints_load_under_the_restricted_unpickler` 断言 `models/*.pth` 必须存在，但这些是训练产物、被 `.gitignore` 排除（`models/*.pth`、`models/**/*.pth`），干净 checkout 里一个都没有，于是 `assert checkpoints` 失败。**本地一直是绿的**，因为本地留着训练产出的 `.pth`——与 1.13.3 里 `httpx2` 那次同一个模式：本地环境掩盖了只有干净环境才暴露的缺陷。这次是在干净 clone 里跑出来的，不是靠读代码推断。
+
+  现改为：存在真实权重时照常验证，不存在时 `skip` 并说明原因。同时新增 `test_restricted_unpickler_accepts_this_projects_checkpoint_shape`，用一份合成 checkpoint 验证 `weights_only=True` 不会拒绝本项目的 checkpoint 结构（`state_dict` + 标量元信息）——否则 CI 上关于安全加载器的守卫会完全消失。
+
+  复验：在干净 clone（无 `models/*.pth`）里按 CI 的原命令跑，step 5 `116 passed, 2 skipped`、覆盖率 87.43%（门槛 75%），step 6 `train.tests.run_tests` 70/70。本地（有 `.pth`）`117 passed, 1 skipped`。
+
+- **依赖审计 job 首次转绿**（`.pip-audit-ignore`、`.github/workflows/ci.yml`）。1.13.3 之后 audit job 仍失败，因为 `pip-audit` 并不读取 `.pip-audit-ignore`（已查 2.10.1 源码确认，只有 `--ignore-vuln`）；现把清单展开为 `--ignore-vuln` 传入，并把漏洞服务显式固定为 `osv`——默认的 `pypi` 可能以不同 ID 体系报告，而 `has_any_id` 只匹配 `{id} | aliases`，清单里的 ID 若该服务从不报告，忽略会静默失效。实测 `66519e5` 的 audit job 为 success。
+
 ## [1.13.3] - 2026-12-22
 
 **升级 torch 并修复上一轮误删的测试依赖**。

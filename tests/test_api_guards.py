@@ -710,7 +710,16 @@ def test_real_checkpoints_load_under_the_restricted_unpickler():
     """The safe loader must actually accept this project's own weights.
 
     A guard that breaks the real checkpoints is not a fix. Verified against
-    the shipped `models/*_best.pth`.
+    the local ``models/*_best.pth``.
+
+    Those checkpoints are training output and are gitignored, so a clean CI
+    checkout has none and this skips there. That is why the format itself is
+    covered by the next test, which needs no trained file -- otherwise the
+    audit job would have no check at all on the safe-loader behaviour.
+
+    This test originally asserted on the glob being non-empty, which failed
+    every CI run after it was added: locally the ``.pth`` files exist, so it
+    passed, while the runner checks out without them.
     """
     import glob
     from pathlib import Path
@@ -719,12 +728,44 @@ def test_real_checkpoints_load_under_the_restricted_unpickler():
 
     root = Path(__file__).resolve().parents[1]
     checkpoints = sorted(glob.glob(str(root / "models" / "*.pth")))
-    assert checkpoints, "no checkpoints found to verify against"
+    if not checkpoints:
+        pytest.skip(
+            "no local models/*.pth -- they are gitignored, so a clean "
+            "checkout (CI) has none; the format is covered by the next test"
+        )
     for path in checkpoints:
         obj = torch.load(path, map_location="cpu", weights_only=True)
         assert isinstance(obj, dict) and "state_dict" in obj, (
             f"{path} did not load as a checkpoint dict"
         )
+
+
+def test_restricted_unpickler_accepts_this_projects_checkpoint_shape(tmp_path):
+    """``weights_only=True`` must not reject the checkpoint shape we write.
+
+    ``scripts/protocol_matrix.py`` and ``scripts/verify_batch.py`` load
+    training checkpoints as a dict carrying ``state_dict`` plus scalar
+    metadata. This runs everywhere, including a clean CI checkout with no
+    trained weights, and fails if a future torch tightens the restricted
+    unpickler past what that shape needs.
+    """
+    import torch
+
+    path = tmp_path / "checkpoint.pth"
+    torch.save(
+        {
+            "state_dict": {"weight": torch.zeros(4, 4)},
+            "epoch": 3,
+            "seed": 43,
+            "tag": "s43",
+        },
+        path,
+    )
+
+    obj = torch.load(path, map_location="cpu", weights_only=True)
+    assert isinstance(obj, dict) and "state_dict" in obj
+    assert obj["seed"] == 43 and obj["tag"] == "s43"
+    assert obj["state_dict"]["weight"].shape == (4, 4)
 
 
 def test_streaming_limit_is_outside_every_buffering_middleware():
