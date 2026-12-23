@@ -1,0 +1,51 @@
+# Known vulnerabilities that pip-audit reports for requirements.lock.txt and
+# that this project deliberately accepts. CI passes these IDs to pip-audit via
+# `--ignore-vuln` (pip-audit does NOT read this file by itself -- see the
+# "Audit locked runtime dependencies" step in .github/workflows/ci.yml).
+#
+# This file is a risk-acceptance record, not a suppression of the check.
+# Anything NOT listed here still fails CI, so a newly disclosed CVE in these
+# packages will still be caught. Revisit the list when the base image moves to
+# a Python version whose PyTorch CPU wheels go beyond 2.6.0+cpu.
+#
+# Format: one vulnerability ID per line. Lines starting with '#' are comments.
+# Keep the reasons below in sync with DEPLOY.md ("Dependency audit").
+
+# --- torch 2.6.0+cpu -------------------------------------------------------
+# Accepted because no reachable attack path exists in this service:
+#   * the only upload endpoint is POST /api/predict, which takes an image
+#     (decoded with PIL) plus task/scale -- no model or checkpoint is ever
+#     accepted from a client;
+#   * weights are the TorchScript files committed under serve/models/ and are
+#     read with torch.jit.load only;
+#   * the two offline scripts that do call torch.load
+#     (scripts/protocol_matrix.py, scripts/verify_batch.py) pass
+#     weights_only=True and only read this repository's own checkpoints.
+# Not upgraded further because the PyTorch CPU index has no wheel newer than
+# 2.6.0+cpu for Python 3.11; going higher requires a Python 3.12 base image,
+# which would diverge from CI's 3.11 and from the Py 3.11 / 3.13 environments
+# recorded in paper/FACTS.md.
+PYSEC-2025-191
+PYSEC-2025-193
+PYSEC-2025-194
+PYSEC-2025-195
+PYSEC-2025-198
+PYSEC-2025-199
+PYSEC-2025-200
+PYSEC-2025-201
+PYSEC-2025-202
+PYSEC-2025-203
+PYSEC-2025-204
+PYSEC-2025-205
+PYSEC-2025-206
+PYSEC-2025-207
+PYSEC-2025-208
+PYSEC-2025-209
+PYSEC-2026-139
+PYSEC-2026-1856
+PYSEC-2026-1970
+PYSEC-2026-2286
+
+# --- pillow 13.0.0 ---------------------------------------------------------
+# OSV lists no fix version, so there is no upgrade target.
+CVE-2026-137940

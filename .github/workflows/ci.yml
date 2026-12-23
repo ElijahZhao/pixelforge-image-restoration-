@@ -71,16 +71,31 @@ jobs:
         run: python -m pip install pip-audit==2.10.1
 
       # Audits the lock file, so the checked set matches what actually ships.
-      # If a CVE has no fix yet, add it to .pip-audit-ignore with a reason
-      # instead of dropping the check.
+      #
+      # .pip-audit-ignore records the vulnerabilities this project accepts on
+      # purpose, with the reason for each. pip-audit does NOT read that file on
+      # its own, so the IDs are expanded into --ignore-vuln here. Anything not
+      # listed still fails the job, so a newly disclosed CVE is still caught.
+      # Do not add an ID without a reason in that file.
+      #
+      # The service is pinned to osv on purpose: the default (pypi) may key its
+      # results differently, and an --ignore-vuln ID that the service never
+      # reports would silently stop matching. The IDs in .pip-audit-ignore are
+      # the ones osv reports for this lock.
       #
       # The PyTorch index is passed on the command line because the lock pins
       # torch==2.6.0+cpu, which exists only there. It is deliberately NOT
       # written into the lock: see the note at the top of that file.
       - name: Audit locked runtime dependencies
         run: |
+          ignore_args=()
+          while read -r id; do
+            ignore_args+=(--ignore-vuln "$id")
+          done < <(grep -vE '^[[:space:]]*(#|$)' .pip-audit-ignore)
           pip-audit -r requirements.lock.txt \
-            --extra-index-url https://download.pytorch.org/whl/cpu
+            --vulnerability-service osv \
+            --extra-index-url https://download.pytorch.org/whl/cpu \
+            "${ignore_args[@]}"
 
   frontend:
     name: frontend build (tsc + next build)

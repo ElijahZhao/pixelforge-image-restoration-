@@ -95,3 +95,34 @@ Caveats:
 - Other mirrors that sometimes work: `fastgit.org`, `mirror.ghproxy.com`.
 - This is only needed where GitHub is unreachable; on a normal machine just use
   `git push` with the plain `https://github.com/USER/REPO.git` URL.
+
+## 5. Dependency audit: what is accepted and why
+
+CI audits `requirements.lock.txt` with `pip-audit` (pinned version, OSV
+service). That lock currently resolves to **23 known vulnerabilities in 2
+packages** — 22 in `torch 2.6.0+cpu`, 1 in `pillow 13.0.0`. They are **not**
+fixed, they are accepted on purpose, and each ID is listed with its reason in
+[`.pip-audit-ignore`](.pip-audit-ignore).
+
+**Why they are not reachable.** The one upload endpoint is `POST /api/predict`,
+which takes an image plus `task`/`scale`. The image is decoded with PIL; no
+model file or checkpoint is ever accepted from a client. The weights are the
+TorchScript files committed under `serve/models/` and are read with
+`torch.jit.load` only. The two offline scripts that do call `torch.load`
+(`scripts/protocol_matrix.py`, `scripts/verify_batch.py`) pass
+`weights_only=True` and only ever read this repository's own checkpoints. The
+reported `torch.load` deserialization issues therefore have no path from a
+request to a sink.
+
+**Why they are not upgraded.** The PyTorch CPU index publishes no wheel newer
+than `2.6.0+cpu` for Python 3.11 — the base image and CI both pin 3.11, and
+`paper/FACTS.md` records the Py 3.11 / 3.13 environments. Clearing the rest
+means a Python 3.12 base image, which changes CI, the image and the
+cross-environment evidence at once. The `pillow` entry has no fix version at
+all.
+
+**What this does not do.** It does not turn the audit off: the IDs are passed
+as `--ignore-vuln`, so any vulnerability *not* in the list still fails the job,
+including newly disclosed ones. Re-open this when the base image moves to a
+Python whose CPU wheels go beyond 2.6.0, or immediately if the service ever
+starts accepting model files from clients.
